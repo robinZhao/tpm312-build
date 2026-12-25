@@ -146,6 +146,11 @@ runs:
           # 用户指定了版本
           BUILD_REF="${{ inputs.armbian_branch }}"
           echo "使用用户指定: $BUILD_REF"
+        elif [[ "${{ inputs.armbian_version }}" != '' ]]; then
+          # 用户指定了 armbian_version，从中推导 build tag
+          ver_arr=($(echo "${{ inputs.armbian_version }}" | tr "." "\n"))
+          BUILD_REF="v${ver_arr[0]}.$(printf "%02d" ${ver_arr[1]})"
+          echo "从 armbian_version 推导: $BUILD_REF"
         elif [[ "${{ inputs.build_type }}" == 'stable' ]]; then
           # stable 模式：从 os 版本推导
           ver_arr=($(echo $OS_VERSION | tr "." "\n"))
