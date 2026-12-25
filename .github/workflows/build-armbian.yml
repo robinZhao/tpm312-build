@@ -52,7 +52,7 @@ on:
         required: false
 
       set_armbian_version:
-        description: "Set different version"
+        description: "Set Armbian Version"
         required: false
 
       set_armbian_version_suffix:

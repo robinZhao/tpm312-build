@@ -31,6 +31,11 @@ inputs:
     description: "Choose framework branch"
     required: false
 
+  armbian_os_branch:
+    description: "Choose os repository branch/tag (leave empty for main)"
+    required: false
+    default: ""
+
   armbian_kernel_branch:
     description: "Choose kernel branch"
     required: false
@@ -42,7 +47,7 @@ inputs:
     default: "jammy"
 
   armbian_version:
-    description: "Set different version"
+    description: "Set Armbian Version"
     required: false
     default: ""
   armbian_version_suffix:
@@ -125,6 +130,34 @@ runs:
         fetch-depth: 0
         clean: false
         path: os
+        ref: ${{ inputs.armbian_os_branch || 'main' }}
+
+    - name: "确定 build 版本"
+      id: build_version
+      shell: bash
+      run: |
+        # 读取 os 版本
+        OS_VERSION=$(cat os/${{ inputs.build_type }}.json | jq -r '.version')
+        echo "OS 版本: $OS_VERSION"
+        echo "OS_VERSION=$OS_VERSION" >> $GITHUB_ENV
+
+        # 确定 build ref
+        if [[ "${{ inputs.armbian_branch }}" != '' ]]; then
+          # 用户指定了版本
+          BUILD_REF="${{ inputs.armbian_branch }}"
+          echo "使用用户指定: $BUILD_REF"
+        elif [[ "${{ inputs.build_type }}" == 'stable' ]]; then
+          # stable 模式：从 os 版本推导
+          ver_arr=($(echo $OS_VERSION | tr "." "\n"))
+          BUILD_REF="v${ver_arr[0]}.$(printf "%02d" ${ver_arr[1]})"
+          echo "自动推导 (stable): $BUILD_REF"
+        else
+          # nightly 模式：使用 main
+          BUILD_REF="main"
+          echo "使用最新 (nightly): main"
+        fi
+
+        echo "BUILD_REF=$BUILD_REF" >> $GITHUB_OUTPUT
 
     - name: "Checkout Armbian build framework"
       uses: actions/checkout@v4
@@ -133,7 +166,7 @@ runs:
         fetch-depth: 0
         clean: false
         path: build
-        ref: ${{ inputs.armbian_branch }}
+        ref: ${{ steps.build_version.outputs.BUILD_REF }}
 
     - name: "Checkout customisations"
       uses: actions/checkout@v4
@@ -145,18 +178,32 @@ runs:
     - name: merge patches
       shell: bash
       run: |
-        #cd build ; git apply ../custom/aptutils.patch;cd - 
-        sed -i 's/pkgs+=("chromium")/echo nochrome/' build/extensions/mesa-vpu.sh
-        sed -i 's/oracular|noble|jammy/oracular|noble/' build/extensions/mesa-vpu.sh
-        # read version from upstream Armbian OS
-        cat os/${{ inputs.build_type }}.json | jq '.version' | sed "s/\"//g" | sed 's/^/ARMBIAN_VERSION_REAL=/' >> $GITHUB_ENV
-        cat os/${{ inputs.build_type }}.json | jq '.version' | sed "s/\"//g" | sed 's/^/ARMBIAN_VERSION=/' >> $GITHUB_ENV
-        [[ "${{ inputs.armbian_version }}" != '' ]] && echo "ARMBIAN_VERSION=${{ inputs.armbian_version }}" >> $GITHUB_ENV
+        # 修改 mesa-vpu.sh (如果存在)
+        MESA_VPU_FILE="build/extensions/mesa-vpu.sh"
+        if [[ -f "$MESA_VPU_FILE" ]]; then
+          echo "修改 mesa-vpu.sh..."
+          if grep -q 'pkgs+=("chromium")' "$MESA_VPU_FILE"; then
+            sed -i 's/pkgs+=("chromium")/echo nochrome/' "$MESA_VPU_FILE"
+            echo "  ✓ 已禁用 chromium"
+          fi
+          if grep -q 'oracular|noble|jammy' "$MESA_VPU_FILE"; then
+            sed -i 's/oracular|noble|jammy/oracular|noble/' "$MESA_VPU_FILE"
+            echo "  ✓ 已移除 jammy 支持"
+          fi
+        else
+          echo "跳过: mesa-vpu.sh 不存在"
+        fi
+
+        # 设置版本环境变量
+        ARMBIAN_VERSION="${{ env.OS_VERSION }}"
+        [[ "${{ inputs.armbian_version }}" != '' ]] && ARMBIAN_VERSION="${{ inputs.armbian_version }}"
+        echo "ARMBIAN_VERSION=$ARMBIAN_VERSION" >> $GITHUB_ENV
+        echo "最终版本: $ARMBIAN_VERSION"
 
         # copy os userpatches and custom
         mkdir -pv build/userpatches
-        rsync -av os/userpatches/. build/userpatches/
-        [[ -d custom/userpatches ]] && rsync -av custom/userpatches/. build/userpatches/
+        rsync -av os/userpatches/. build/userpatches/ 2>/dev/null || echo "os/userpatches 不存在或为空"
+        [[ -d custom/userpatches ]] && rsync -av custom/userpatches/. build/userpatches/ 2>/dev/null || echo "custom/userpatches 不存在"
     
     - name: execute compile armbian
       shell: bash
@@ -177,19 +224,10 @@ runs:
           DESKTOP_ENVIRONMENT_CONFIG_NAME="config_base"
         fi
 
-        # go to build folder and checkout
+        # 进入 build 目录（已在前面 checkout 到正确版本）
         cd build
-        if [[ "${{ inputs.armbian_branch }}" != '' ]]; then
-          git checkout ${{ inputs.armbian_branch }}
-        elif [[ "${{ inputs.build_type }}" == 'stable' ]]; then
-        #get stable branch
-          ver_arr=($(echo ${{ env.ARMBIAN_VERSION_REAL }} | tr "." "\n"))
-          git checkout v${ver_arr[0]}.$(printf "%02d" ${ver_arr[1]})
-        else
-          git checkout main
-        fi
-        
-        # execute build command
+
+        # 执行编译命令
         ./compile.sh "${{ inputs.armbian_target }}" \
         REVISION="${{ env.ARMBIAN_VERSION }}${{ inputs.armbian_version_suffix }}" \
         BOARD="${{ inputs.armbian_board }}" \
@@ -208,6 +246,53 @@ runs:
         EXTERNAL_NEW="prebuilt" \
         SHARE_LOG="yes" \
         EXPERT="no"
+
+    - name: 验证包版本
+      shell: bash
+      run: |
+        echo "=== 验证包版本号 ==="
+        VERSION_SUFFIX="${{ inputs.armbian_version_suffix }}"
+
+        if [[ -z "$VERSION_SUFFIX" ]]; then
+          echo "未设置版本后缀，跳过验证"
+          exit 0
+        fi
+
+        echo "期望的版本后缀: $VERSION_SUFFIX"
+        echo ""
+
+        # 检查所有关键 deb 包
+        ALL_CORRECT=true
+        DEBS_DIR="build/output/debs"
+
+        for deb in "$DEBS_DIR"/*.deb; do
+          if [[ ! -f "$deb" ]]; then
+            continue
+          fi
+
+          pkg_name=$(dpkg-deb -f "$deb" Package)
+          pkg_version=$(dpkg-deb -f "$deb" Version)
+
+          # 只检查关键包
+          if [[ "$pkg_name" =~ ^(linux-dtb-|linux-image-|linux-modules-|linux-u-boot-|armbian-base-files) ]]; then
+            if [[ "$pkg_version" == *"$VERSION_SUFFIX"* ]]; then
+              echo "✓ $pkg_name: $pkg_version"
+            else
+              echo "✗ $pkg_name: $pkg_version (缺少后缀!)"
+              ALL_CORRECT=false
+            fi
+          fi
+        done
+
+        echo ""
+        if [[ "$ALL_CORRECT" == "true" ]]; then
+          echo "✓ 所有关键包都已包含版本后缀"
+        else
+          echo "⚠️  警告: 部分包缺少版本后缀，apt pin 可能无法工作"
+          echo "请检查 REVISION 参数是否正确传递"
+        fi
+
+        echo "========================"
 
     - name: debs
       shell: bash
