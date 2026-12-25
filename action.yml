@@ -125,6 +125,7 @@ runs:
         fetch-depth: 0
         clean: false
         path: os
+        ref: ${{ inputs.armbian_branch }}
 
     - name: "Checkout Armbian build framework"
       uses: actions/checkout@v4
@@ -133,6 +134,7 @@ runs:
         fetch-depth: 0
         clean: false
         path: build
+        ref: ${{ inputs.armbian_branch }}
 
     - name: "Checkout customisations"
       uses: actions/checkout@v4
