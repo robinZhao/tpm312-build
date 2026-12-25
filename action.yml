@@ -28,7 +28,7 @@ inputs:
     default: "kernel"
 
   armbian_branch:
-    description: "Choose framework branch"
+    description: "Armbian build branch/tag"
     required: false
 
   armbian_os_branch:

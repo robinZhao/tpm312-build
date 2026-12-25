@@ -48,7 +48,7 @@ on:
           - current
           - edge
       set_armbian_branch:
-        description: "Select Armbian branch."
+        description: "Armbian build branch/tag"
         required: false
 
       set_armbian_version:
